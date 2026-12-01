@@ -456,10 +456,36 @@ function onSubagentStart(input) {
           + '`forge check` runs one check at a time per project, so yours may wait for another agent\'s to finish: give that Bash call a timeout of 600000 ms. '
           + 'If Claude Code moves a command to the background, wait for its output file to show the result before you finish; once you stop, nobody reads it. '
           + 'Other agents may be building in the same project, so prefer `forge check` over running the build or test commands yourself in parallel.'
+          + reviewRunContext(run.state, type)
           + learnedContext(root, type),
       },
     });
   }
+}
+
+// In a review run the code under review was written before Forge started, so "the changes" means
+// everything the branch changed since it split off its base, not just what is uncommitted.
+function reviewRunContext(state, type) {
+  const r = state.review;
+  if (!r) return '';
+  const base = r.mergeBase.slice(0, 12);
+  const lines = [
+    `\n\nThis is a review run. The user wrote the code on branch ${r.branch}; Forge reviews it and fixes what the reviews find. `
+      + `The code under review is everything that changed since the branch split off ${r.baseRef}: \`git diff ${base}\` shows it, committed or not, `
+      + `\`git log ${base}..HEAD\` lists the branch's commits, and \`git status\` shows untracked files, which are part of it too. `
+      + 'Plain `git diff` shows only uncommitted edits, so always diff against that base. Read each changed file in full, not only the hunks. '
+      + 'The spec describes what the branch is meant to do; there is no implementer brief for the original work.',
+  ];
+  if (type === 'forge-implementer') {
+    lines.push('You are here only to fix review findings. Keep each fix as small as it can be, match the style of the code around it, and don\'t rewrite or refactor beyond what a finding asks for. The branch is the user\'s work.');
+  }
+  if (type === 'forge-explorer') {
+    lines.push('Besides the usual sections, add one called "The branch" to context.md: what the branch seems meant to do, judged from the code and the commit messages; its changes grouped into areas of related files, with every changed file in exactly one area; and anything that looks unfinished or out of place.');
+  }
+  if (type === 'forge-architect') {
+    lines.push('Don\'t design or scaffold anything. Describe the design the branch already has in design.md, write conventions.md from the existing code, and put the project\'s real build, lint, typecheck and test commands in checks.json.');
+  }
+  return lines.join(' ');
 }
 
 // What the user taught Forge in earlier retros, for this agent's role. Specialists also get the

@@ -11,6 +11,7 @@ import {
 } from '../lib/util.mjs';
 import { writeBaseline, scanFile, newFindings } from '../lib/scan.mjs';
 import { runChecks, formatReport, detectChecks } from '../lib/checks.mjs';
+import { isGitRepo, resolveBase, inspectBranch, olderTextFor, describeBranch } from '../lib/review.mjs';
 import {
   BASE_REVIEWS, LEARN_KINDS, AUDIENCES, WHEN, SPECIALIST_NAME, SPECIALIST_AGENT, LEARN_HOME,
   loadLearnings, addLearning, removeLearning, specialists, reviewKindsFor, reviewerFor, briefDir,
@@ -125,6 +126,9 @@ function cmdInit(opts) {
   const stateFile = path.join(dir, 'state.json');
   const existing = readJson(stateFile);
 
+  if (existing && !opts.fresh && opts.review && existing.mode !== 'review') {
+    fail(`this folder already has a Forge run ("${existing.name}", ${existing.mode}, phase ${existing.phase}). Pass --fresh to start a review run; the old run's files move to .forge/history/.`);
+  }
   if (existing && !opts.fresh) {
     existing.active = existing.phase !== 'done';
     existing.awaitingUser = null;
@@ -136,6 +140,16 @@ function cmdInit(opts) {
     cmdStatus(root);
     return;
   }
+  let review = null;
+  if (opts.review) {
+    if (!isGitRepo(root)) fail('a review run compares a branch with its base, so the folder must be a git repository.');
+    const baseRef = resolveBase(root, opts.base);
+    if (!baseRef) fail(typeof opts.base === 'string' ? `can't find ${opts.base} in this repository.` : 'no main or master branch to compare with. Name one with --base <branch>.');
+    review = inspectBranch(root, baseRef);
+    if (!review) fail(`${baseRef} and the current branch share no history.`);
+    if (!review.files.length) fail(`nothing to review: no changes since ${baseRef} (${review.mergeBase.slice(0, 10)}), committed or not. Name another base with --base <branch>.`);
+  }
+
   if (existing && opts.fresh) {
     const hist = path.join(dir, 'history', String(Date.now()));
     fs.mkdirSync(hist, { recursive: true });
@@ -148,7 +162,7 @@ function cmdInit(opts) {
   fs.mkdirSync(path.join(dir, 'reviews'), { recursive: true });
   fs.writeFileSync(path.join(dir, '.gitignore'), `${GITIGNORE}\n`);
   const hasContent = walkFiles(root).some((f) => !/[\\/](\.forge|\.git|\.claude)[\\/]/.test(f));
-  const mode = hasContent ? 'existing' : 'new';
+  const mode = review ? 'review' : hasContent ? 'existing' : 'new';
   const name = opts.name || path.basename(root);
   const state = {
     version: 1,
@@ -156,23 +170,35 @@ function cmdInit(opts) {
     root: root.replace(/\\/g, '/'),
     request: typeof opts.request === 'string' ? opts.request : '',
     mode,
-    phase: mode === 'existing' ? 'discover' : 'interview',
+    phase: mode === 'new' ? 'interview' : 'discover',
     active: true,
     awaitingUser: null,
     maxRounds: Number(opts['max-rounds'] || 5),
     startedAt: Date.now(),
     updatedAt: Date.now(),
-    git: { commitPerTask: null, branch: null },
+    git: { commitPerTask: null, branch: review ? review.branch : null },
   };
+  if (review) {
+    const { files: changed, ...rest } = review;
+    state.review = { ...rest, files: changed.map((f) => f.path), commits: review.commits.slice(0, 200) };
+  }
   saveState(root, state);
-  if (mode === 'existing') writeBaseline(root);
+  if (review) writeBaseline(root, olderTextFor(root, review));
+  else if (mode === 'existing') writeBaseline(root);
   registerProject(root, name);
-  emit(root, 'run_start', { name, mode, request: truncate(state.request, 2000), root: state.root });
+  emit(root, 'run_start', {
+    name, mode, request: truncate(state.request, 2000), root: state.root,
+    ...(review ? { review: { baseRef: review.baseRef, branch: review.branch, files: review.files.length, commits: review.commits.length } } : {}),
+  });
   emit(root, 'phase', { phase: state.phase });
   console.log(`FORGE_ROOT=${root.replace(/\\/g, '/')}`);
   console.log(`Forge run "${name}" started. Mode: ${mode}. Phase: ${state.phase}.`);
   console.log(`State folder: ${dir}`);
-  if (mode === 'existing') console.log('Recorded a baseline of pre-existing findings; only new ones will be blocked.');
+  if (review) {
+    console.log(describeBranch(review));
+    console.log(`Reviewers see the changes with: git diff ${review.mergeBase.slice(0, 10)} (plus untracked files from git status).`);
+    console.log(`Recorded a baseline from ${review.baseRef}: findings the branch added count, older ones don't.`);
+  } else if (mode === 'existing') console.log('Recorded a baseline of pre-existing findings; only new ones will be blocked.');
   printStanding(root);
 }
 
@@ -293,10 +319,13 @@ function cmdPlan(root) {
     };
   });
   const prevFinal = old.tasks.find((x) => x.id === 'FINAL') || {};
+  const reviewRun = loadState(root).mode === 'review';
   data.tasks.push({
     id: 'FINAL',
-    title: 'Whole-project review',
-    description: 'Every reviewer looks at the complete change set against the spec.',
+    title: reviewRun ? 'Whole-branch review' : 'Whole-project review',
+    description: reviewRun
+      ? 'Every reviewer looks at everything the branch changed, including the fixes, against the intent in the spec.'
+      : 'Every reviewer looks at the complete change set against the spec.',
     acceptance: ['All spec requirements are met', 'All gates pass on the full project'],
     dependsOn: data.tasks.map((t) => t.id),
     files: [],
@@ -475,6 +504,11 @@ function cmdStatus(root) {
   const last = readJson(files(root).lastCheck);
   console.log(`Run: ${state.name}  Mode: ${state.mode}  Phase: ${state.phase}  Active: ${state.active}`);
   console.log(`Spec approved: ${state.specApprovedAt ? 'yes' : 'no'}  Max fix rounds: ${state.maxRounds}`);
+  if (state.review) {
+    const r = state.review;
+    console.log(`Reviewing branch ${r.branch} against ${r.baseRef}: ${r.files.length} files, ${r.commits.length} commits. Diff base: ${r.mergeBase.slice(0, 10)} (git diff ${r.mergeBase.slice(0, 10)}).`);
+    console.log(`Branch head when the review started: ${r.head.slice(0, 10)}. Forge's fixes: git diff ${r.head.slice(0, 10)}`);
+  }
   if (state.git?.commitPerTask != null) console.log(`Git: commit per task = ${state.git.commitPerTask}${state.git.branch ? `, branch ${state.git.branch}` : ''}`);
   if (state.awaitingUser) console.log(`Waiting for user: ${state.awaitingUser.question}`);
   const docs = ['context.md', 'spec.md', 'design.md', 'conventions.md', 'checks.json', 'tasks.json']
@@ -690,6 +724,7 @@ if (['status', 'phase', 'approve-spec', 'note', 'plan', 'task', 'review', 'finis
 
 const HELP = `forge <command>
   init [--request "..."] [--name n] [--fresh]   start or resume a run in the current folder
+       [--review [--base <branch>]]             review and fix the current branch's changes instead of building
   status                                        print phase, tasks, reviews and last check
   phase <discover|interview|spec|plan|build|verify>
   approve-spec                                  record that the user approved .forge/spec.md

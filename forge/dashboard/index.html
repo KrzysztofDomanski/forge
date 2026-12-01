@@ -525,6 +525,32 @@ const PHASE_INTRO = {
   done: 'Every gate passed and the run was closed.',
   retro: 'You went through the code with the orchestrator and decided what Forge should do differently: guidance for its agents, extra specialists, checks, and fixes.',
 };
+// A review run checks code the user already wrote, so some phases mean something else there.
+const BUILD_WORDS = { label: { ...PHASE_LABEL }, intro: { ...PHASE_INTRO } };
+const REVIEW_WORDS = {
+  label: { spec: 'Scope', build: 'Review' },
+  intro: {
+    discover: 'An explorer mapped the codebase and the branch: what it seems meant to do, and its changes grouped into areas.',
+    interview: 'A branch review has no interview. The scope step asks what it needs to.',
+    spec: 'The orchestrator wrote down what the branch should do, played it back to you and waited for your approval. The reviews judge the code against it.',
+    plan: 'The architect recorded the branch\'s design, the conventions and the quality checks. Then the changes were split into review units.',
+    build: 'Each unit was tested and reviewed for code, security and prose. A failed review sent it to an implementer for a fix round, then every review ran again.',
+    verify: 'All four reviewers checked the whole branch, fixes included, against the scope.',
+    done: 'Every gate passed and the review was closed.',
+  },
+};
+function applyMode(mode) {
+  const words = mode === 'review' ? REVIEW_WORDS : { label: {}, intro: {} };
+  Object.assign(PHASE_LABEL, BUILD_WORDS.label, words.label);
+  Object.assign(PHASE_INTRO, BUILD_WORDS.intro, words.intro);
+}
+const MODE_TAG = { existing: 'Existing project', new: 'New project', review: 'Branch review' };
+// Phases a run of this kind never goes through, and why.
+function skippedWhy(p) {
+  if (p === 'discover' && S.run?.mode === 'new') return 'This is a new project, so there was no existing code to explore.';
+  if (p === 'interview' && S.run?.mode === 'review') return 'A branch review has no interview. The scope step asks what it needs to.';
+  return '';
+}
 const PHASE_FILES = {
   discover: (f) => /^context(-[\w-]+)?\.md$/.test(f),
   spec: (f) => f === 'spec.md',
@@ -699,8 +725,10 @@ function apply(e) {
   if (S.stalled && e.ts > S.stalled.ts && (RESUMES.has(e.type) || (e.type === 'activity' && e.agentId === 'main'))) S.stalled = null;
   switch (e.type) {
     case 'run_start':
-      S.run = { name: e.name, mode: e.mode, request: e.request, startedAt: e.ts, root: e.root };
-      feed(e, 'run', 'play', '--accent', 'Run started', e.request);
+      S.run = { name: e.name, mode: e.mode, request: e.request, startedAt: e.ts, root: e.root, review: e.review || null };
+      applyMode(e.mode);
+      feed(e, 'run', 'play', '--accent', e.review ? 'Branch review started' : 'Run started',
+        e.review ? `${e.review.branch} against ${e.review.baseRef}: ${e.review.files} files, ${e.review.commits} commits.${e.request ? ` ${e.request}` : ''}` : e.request);
       break;
     case 'run_resume':
       closeOrphans(e.ts);
@@ -979,13 +1007,13 @@ function renderHero() {
   const C = 2 * Math.PI * 50;
   const idx = PHASES.indexOf(S.phase);
   const phases = PHASES.filter((p) => p !== 'retro' || S.phaseAt.retro).map((p, i) => {
-    const skipped = p === 'discover' && S.run?.mode === 'new';
+    const skipped = !!skippedWhy(p) && !S.phaseAt[p];
     // After a retro every earlier phase has run once; a retro fix round revisits build and verify.
     const cls = skipped ? 'skip' : p === 'retro' ? (S.phase === 'retro' ? 'cur' : 'done')
       : p === S.phase && S.phase !== 'done' ? 'cur'
       : S.phase === 'done' || S.phaseAt.retro || (idx >= 0 && i < idx) ? 'done' : '';
     const st = S.phaseAt[p];
-    if (skipped) return `<div class="ph skip" title="Skipped: new project, nothing to explore" data-open-phase="${p}" tabindex="0"><div class="bar"></div><div class="lbl"><span>${PHASE_LABEL[p]}</span><em>skipped</em></div></div>`;
+    if (skipped) return `<div class="ph skip" title="Skipped. ${esc(skippedWhy(p))}" data-open-phase="${p}" tabindex="0"><div class="bar"></div><div class="lbl"><span>${PHASE_LABEL[p]}</span><em>skipped</em></div></div>`;
     const nextAt = PHASES.slice(i + 1).map((q) => S.phaseAt[q]).find(Boolean);
     let d = '';
     if (st && p !== 'done') d = cls === 'cur' ? `<em data-since="${st}"></em>` : nextAt ? `<em>${dur(nextAt - st, true)}</em>` : '';
@@ -995,7 +1023,8 @@ function renderHero() {
   const elapsed = S.ended ? `<b class="num">${dur(S.ended.ts - st, true)}</b>` : `<b class="num" data-since="${st}" data-short></b>`;
   return `<div class="hero-row">
     <div class="hero-main">
-      <div class="eyebrow"><span class="tag">${S.run?.mode === 'existing' ? 'Existing project' : 'New project'}</span>
+      <div class="eyebrow"><span class="tag">${MODE_TAG[S.run?.mode] || 'New project'}</span>
+        ${S.run?.review ? `<span class="mono" title="Reviewing ${esc(S.run.review.branch)} against ${esc(S.run.review.baseRef)}">${esc(S.run.review.branch)} → ${esc(S.run.review.baseRef)}</span><span class="dot"></span>` : ''}
         <span>Started ${clock(st)}</span><span class="dot"></span><span>${PHASE_LABEL[S.phase] || 'Starting'} phase</span>
         ${S.run?.root ? `<span class="dot"></span><span class="mono" title="${esc(S.run.root)}">${esc(S.run.root.split('/').slice(-2).join('/'))}</span>` : ''}</div>
       <h1>${esc(S.run?.name || 'Forge run')}</h1>
@@ -1480,14 +1509,14 @@ function phaseWindow(p) {
 function drawerPhase(p) {
   const win = phaseWindow(p);
   const idx = PHASES.indexOf(p); const cur = PHASES.indexOf(S.phase);
-  const skipped = p === 'discover' && S.run?.mode === 'new';
+  const skipped = !!skippedWhy(p) && !win;
   const past = cur > idx || !!S.ended;
   const status = skipped ? 'Skipped' : !win ? (past ? 'Not recorded' : 'Not started') : p === S.phase && !S.ended ? 'In progress' : 'Done';
   const head = `${backBtn()}<div class="dh"><div class="hub ${status === 'In progress' ? 'busy' : status === 'Done' ? '' : 'idle'}" style="width:40px;height:40px;border-radius:12px">${icon(PHASE_ICON[p], 's18')}</div>
     <div style="min-width:0;flex:1"><div class="k">Phase ${idx + 1} of ${PHASES.length} · ${status}</div><h3>${PHASE_LABEL[p]}</h3></div>
     <button class="icon-btn" data-close aria-label="Close">${icon('close')}</button></div>`;
   if (!win) {
-    const why = skipped ? 'This is a new project, so there was no existing code to explore.' : cur >= 0 && idx < cur ? 'This phase was not recorded for this run.' : 'This phase hasn\'t started yet.';
+    const why = skipped ? skippedWhy(p) : cur >= 0 && idx < cur ? 'This phase was not recorded for this run.' : 'This phase hasn\'t started yet.';
     if (past) refreshFileList();
     const files = past ? fileCards(p) : '';
     return `${head}<div class="db"><p class="intro">${PHASE_INTRO[p]}</p><div class="empty" style="padding:28px 12px"><div class="ei">${icon('clock', 's20')}</div><div>${why}</div></div>
@@ -1867,7 +1896,7 @@ async function loadRuns() {
   const runs = await fetch('/api/runs').then((r) => r.json()).catch(() => []);
   const wanted = new URLSearchParams(location.search).get('project') || currentProject || runs[0]?.root;
   const match = runs.find((r) => r.root.toLowerCase() === String(wanted).toLowerCase()) || runs[0];
-  patch($('#runs'), runs.map((r) => `<option value="${esc(r.root)}" ${match && r.root === match.root ? 'selected' : ''}>${esc(r.name)}${r.active ? ` · ${PHASE_LABEL[r.phase] || r.phase}` : ' · finished'}</option>`).join('') || '<option>No runs yet</option>');
+  patch($('#runs'), runs.map((r) => `<option value="${esc(r.root)}" ${match && r.root === match.root ? 'selected' : ''}>${esc(r.name)}${r.active ? ` · ${(r.mode === 'review' && REVIEW_WORDS.label[r.phase]) || BUILD_WORDS.label[r.phase] || r.phase}` : ' · finished'}</option>`).join('') || '<option>No runs yet</option>');
   return match?.root || null;
 }
 $('#runs').addEventListener('change', (e) => { history.replaceState(null, '', `?project=${encodeURIComponent(e.target.value)}`); connect(e.target.value); });

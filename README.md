@@ -2,6 +2,8 @@
 
 A build workflow for Claude Code. You type `/forge <what you want>` in a new or existing project. Claude interviews you until the requirements are clear, writes a spec for your approval, then plans the work and runs specialist subagents until everything is built and has passed every quality gate. A local dashboard shows what the orchestrator and each subagent are doing as it happens.
 
+It can also review code you've already written: `/forge review` on a branch runs the same reviews and fixes on your changes, without building anything first.
+
 ## Install
 
 You need Claude Code and Node.js 18 or newer. Clone this repository, then run this in it:
@@ -38,6 +40,8 @@ Optional tools that strengthen the security gate. Forge uses them if they are on
 ```
 /forge a CLI that syncs my Strava runs into a SQLite file
 /forge add CSV export to the reports page
+/forge review
+/forge review develop adds rate limiting to the public API
 /forge resume
 ```
 
@@ -50,7 +54,7 @@ Run it from the project folder, or from an empty folder for a new project. The d
 - **Right now:** what the orchestrator is doing, and each running agent's current tool call.
 - **Tasks, Quality gates and Activity:** the four review badges per task, every gate's latest result with a history strip, and a filterable event log.
 - **Detail panel:** click anything to see what happened inside it. Back (or Backspace) returns to where you were, and Esc closes the panel.
-  - **A phase step** (Discover, Interview, Spec, Plan, Build, Verify, Done) shows:
+  - **A phase step** (Discover, Interview, Spec, Plan, Build, Verify, Done; Scope and Review in a branch review) shows:
     - what happened, in time order, with every entry clickable
     - the agents that ran
     - what the phase produced: the codebase map, the spec, the design, conventions, checks and task plan, every review file, or the final report
@@ -86,6 +90,22 @@ Forge works best in auto permission mode, so it isn't stopped by prompts once yo
 | Retro (optional) | `forge-retro-analyst`, orchestrator + you | You go through the code and say what Forge should do differently. See below. |
 
 After you approve the spec, a Stop hook keeps the orchestrator working until `forge finish` succeeds. If it stops three times in a row without making progress, it hands back to you, so it can't loop forever.
+
+## Reviewing a branch
+
+`/forge review` reviews and fixes the changes on the branch you have checked out. Forge compares the branch with the remote's default branch, or with `main` or `master`. To compare with another branch, name it: `/forge review develop`. You can also say what the branch is for, which gives the reviewers something to check it against.
+
+What it reviews is everything the branch changed since it split off that base: its commits, uncommitted edits and new untracked files. Code the branch didn't touch is read for context but isn't reviewed.
+
+| Step | What happens |
+|---|---|
+| Discover | `forge-explorer` maps the codebase and the branch: what it seems to be for, and its changes grouped into areas. |
+| Scope | The orchestrator writes down what the branch should do, with acceptance criteria, and asks you to confirm it. There's no interview. It also asks whether to commit each fix on your branch and, if you have uncommitted work, whether to commit that first so the fixes stay separate. |
+| Plan | `forge-architect` records the branch's design, the conventions and the project's check commands, without designing anything new. The changes are split into review units of related files. |
+| Review | Each unit goes straight to the tester and the code, security and prose reviewers, plus any specialists from retros. A failed review goes to `forge-implementer`, which fixes only what the findings ask for, and then every review runs again. |
+| Verify and Done | A `FINAL` review of the whole branch with the fixes, then `forge finish`. |
+
+The placeholder, prose and secret scans compare against the base too. Problems your branch added fail the check, and ones already on `main` don't. Forge never switches branches or pushes. The report at the end lists what was fixed, and `git diff <start commit>` shows every change Forge made (`forge status` prints the start commit).
 
 ## Retro: teaching Forge
 

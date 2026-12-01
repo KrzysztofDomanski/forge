@@ -293,7 +293,13 @@ export function scanFile(file, root) {
   } catch {
     return null;
   }
-  if (text.includes('\u0000')) return null;
+  return scanText(file, text, root);
+}
+
+// Scans text as if it were the contents of `file`. Review runs use it on older versions of a file.
+export function scanText(file, text, root) {
+  const info = classify(file);
+  if (!info || text.includes('\u0000')) return null;
   const rules = loadProseRules(root);
   return {
     file,
@@ -313,10 +319,13 @@ export function relKey(root, file) {
 }
 
 // Records pre-existing findings in an existing project so Forge only blocks new ones.
-export function writeBaseline(root) {
+// `olderText(rel)` lets a review run count a file as it was before the branch changed it:
+// it returns that version's text, '' for a file the branch added, or undefined to use the file as it is now.
+export function writeBaseline(root, olderText = () => undefined) {
   const baseline = {};
   for (const file of walkFiles(root)) {
-    const r = scanFile(file, root);
+    const before = olderText(relKey(root, file));
+    const r = before === undefined ? scanFile(file, root) : scanText(file, before, root);
     if (!r) continue;
     const counts = {
       placeholders: r.placeholders.length,

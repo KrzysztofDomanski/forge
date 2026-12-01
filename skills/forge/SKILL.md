@@ -1,7 +1,7 @@
 ---
 name: forge
-description: Build something end to end, either a new project in an empty folder or a feature in an existing one. Runs a requirements interview, writes a spec for approval, then plans, coordinates specialist subagents, gates every task on tests, code, security and prose reviews, and keeps working until everything passes. Shows progress on a live local dashboard.
-argument-hint: "[what to build] | resume | retro"
+description: Build something end to end, either a new project in an empty folder or a feature in an existing one, or review and fix changes already made on a git branch. Runs a requirements interview, writes a spec for approval, then plans, coordinates specialist subagents, gates every task on tests, code, security and prose reviews, and keeps working until everything passes. Shows progress on a live local dashboard.
+argument-hint: "[what to build] | review [base branch] [what the branch is for] | resume | retro"
 disable-model-invocation: true
 ---
 
@@ -31,12 +31,12 @@ The request: $ARGUMENTS
 ## 0. Start or resume
 
 1. Work out the target folder. It is the current working directory, unless the user named another one. If the current directory looks like a parent folder of several unrelated projects (for example a `dev` or home folder) and the request is for a new project, ask the user which folder to use, or propose a new subfolder named after the project and create it.
-2. Run `forge init --root "<absolute target folder>" --request "<the request, quoted>"`. Always pass `--root` with an absolute path. If a run already exists there, `init` resumes it and prints its status; continue from the phase it reports. If the arguments are just `resume`, run `forge init --root "<folder>"`. If they are `retro`, run `forge init --root "<folder>"` and go to **8. Retro**.
+2. Run `forge init --root "<absolute target folder>" --request "<the request, quoted>"`. Always pass `--root` with an absolute path. If a run already exists there, `init` resumes it and prints its status; continue from the phase it reports. If the arguments are just `resume`, run `forge init --root "<folder>"`. If they are `retro`, run `forge init --root "<folder>"` and go to **8. Retro**. If they start with `review`, go to **9. Review a branch** now; it has its own init.
    `init` prints `FORGE_ROOT=<path>`; the hooks use that line to link this session to the run. Run every later `forge` command from inside that folder (`cd "<root>" && forge ...`), since the CLI finds the run from its working directory.
    If any `forge` command prints "WARNING: Forge hooks are not active", run `forge init --root "<root>"` again straight away. If the warning persists, tell the user: the edit scanner, guards and Stop hook are off until it's fixed.
 3. Run `forge dashboard` and tell the user the URL in one line.
 4. If init or `forge status` prints **standing instructions from earlier retros**, they are the user's own corrections from past runs. Follow them throughout, brief agents accordingly, and spawn any extra specialists they list.
-5. Mode `existing` starts at **Discover**; mode `new` starts at **Interview**.
+5. Mode `existing` starts at **Discover**; mode `new` starts at **Interview**. Mode `review` follows **9. Review a branch** throughout, including after a resume.
 
 To recover after a context reset, run `forge status` and read the `.forge/` files. Never redo finished work.
 
@@ -151,6 +151,44 @@ The user reviews what was built and teaches Forge what to do differently. This p
 5. Record each approved item with `forge learn add` (see `forge learn` for the flags). If you added checks, run `forge check`; a new check that fails on the current code becomes a fix.
 6. If there are fixes: add tasks for them to `.forge/tasks.json` (new ids after the existing ones, with acceptance criteria), run `forge plan`, then `forge phase build` and work through sections 5 to 7 as usual. The new guidance and specialists already apply to this round, and FINAL reopens so the whole project gets reviewed again.
 7. `forge retro end`, and tell the user in a few lines what changed: what applies from the next run on, and what was fixed now. Mention `forge learn list` and `forge learn remove <id>` for later changes.
+
+## 9. Review a branch
+
+The user already wrote the code. Forge reviews everything the branch changed since it split off its base, fixes what the reviews find, and stops when every gate passes. There is no interview and no implementer for the original work. Every ground rule still holds: you coordinate, reviewers judge, and implementers make every fix.
+
+The arguments after `review` may name a base branch (`/forge review develop`) and say what the branch is for, in any order. A word that is an existing branch or ref (`git rev-parse --verify <word>`) is the base; the rest is the description.
+
+1. **Start.** Run `forge init --root "<folder>" --review --request "<what the user said>"`, adding `--base <ref>` if they named one. Without it, Forge compares against the remote's default branch, or else `main` or `master`.
+   - If init says a run already exists, tell the user what it is and ask with AskUserQuestion whether to start a review run, which keeps the old run under `.forge/history/` ("Start the review (Recommended)" / "Cancel"). On yes, run init again with `--fresh`.
+   - If init says there's nothing to review or it can't find a base, tell the user and ask which branch to compare with.
+   - Init prints the branch, the base, the diff base commit, and how many files and commits are under review. Then do steps 3 and 4 of section 0 (dashboard, standing instructions).
+2. **Discover.** Spawn `forge-explorer` ("T0: map the branch"). Besides the codebase map, it writes a section called "The branch" to `.forge/context.md`: what the branch seems meant to do, its changes grouped into areas, and anything that looks unfinished. Read it fully.
+3. **Scope.** Run `forge phase spec` and write `.forge/spec.md` as the statement of what the branch should do. The reviewers and the tester judge the code against it:
+   - Summary: what the branch is for, in the user's words where they gave any.
+   - Requirements R1, R2, … with testable acceptance criteria. Take them from the user's description, the commit messages and the code. Write down what the code does as intended behaviour only where nothing suggests otherwise, and list those as assumptions.
+   - Out of scope: code the branch didn't touch. It's read for context and isn't reviewed, unless the branch's changes break it.
+   - Assumptions, and anything that looks unfinished (from the explorer's report).
+   Play it back briefly and ask with AskUserQuestion: "Is this what the branch should do?" ("Approve (Recommended)" / "Change something"). If the intent isn't clear, ask the specific questions in the same call. On approval, run `forge approve-spec`.
+4. **Git.** Ask in one AskUserQuestion call:
+   - "Commit each fix on this branch?" ("Commit per unit (Recommended)" / "Leave fixes uncommitted"). Record it with `forge git --commit-per-task true|false`. Never switch or create branches in a review run; the fixes go on the user's branch.
+   - Only if init reported uncommitted changes and they chose commits: "Commit your uncommitted changes first, so Forge's fixes stay separate?" ("Commit them as mine first (Recommended)" / "Leave them; fixes will be mixed in"). On yes, `git add -A` and commit with a message the user gives or "Work in progress before review".
+5. **Plan.** Run `forge phase plan`, then spawn `forge-architect` ("T0: conventions and checks"). In a review run it doesn't design or scaffold anything. It describes the branch's design, writes conventions from the existing code, and puts the project's real commands in `checks.json`. Then write `.forge/tasks.json` with one **review unit** per area from "The branch":
+   - `files`: that area's changed files. Every changed file belongs to exactly one unit, and a unit is about 1–10 files.
+   - `description`: what the area does and which requirements it touches. `acceptance`: those requirements' criteria.
+   - `sensitive: true` for auth, payments, user input, files or secrets.
+   - `dependsOn` only where one area can't be judged without another being settled first. Usually it's empty, so units are reviewed in parallel.
+   Run `forge plan`.
+6. **Review loop.** Run `forge phase build`, then for each ready unit, up to 3 at once:
+   1. Run `forge task <id> start`, then spawn every reviewer it lists, in parallel, straight away: there's nothing to implement first. Each brief names the unit, its files, the requirements it covers, the diff base from init (`git diff <base>`), and the review file to write.
+   2. If any review fails, follow section 5 from step 5: `forge task <id> fix`, a `forge-implementer` with the findings files, then every reviewer again. The implementer fixes only what the findings ask for.
+   3. When every review passes, run `forge task <id> done`. If commit-per-task is on and the unit had fixes, commit them with a message saying what was fixed and why, following STYLE.md.
+   If a finding is really a question about intent (was this meant to work this way?), ask the user with AskUserQuestion rather than guessing. Record the answer in the spec's assumptions and tell the reviewers.
+7. **Verify and finish** as in section 6. FINAL reviews the whole branch, the fixes included, against the spec.
+8. **Report** to the user, briefly:
+   - What the branch does, and how it measured up against each requirement.
+   - What the reviews found, by unit: what was fixed (with commit hashes if any), what was disputed and why it was left, and anything blocked.
+   - How to see Forge's changes: `git log <head when the review started>..HEAD` or `git diff <head when the review started>`. `forge status` shows the start commit.
+   - Then offer a retro as in section 7.
 
 ## Asking the user
 
