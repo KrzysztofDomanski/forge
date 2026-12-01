@@ -1,0 +1,7 @@
+node_modules/
+*.log
+*.tmp
+.DS_Store
+Thumbs.db
+# Forge state if Forge is ever run on itself
+.forge/
